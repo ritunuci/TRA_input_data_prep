@@ -67,6 +67,8 @@ AREAS = {
                         zone_list=os.path.join(DATA_NEW, "lemon_grove", "Lemon_grove_MGRA15.csv")),
     "downtown_sd": dict(prefix="Downtown_SD",
                         zone_list=os.path.join(DATA_NEW, "Downtown_SD", "Downtown_SD_MGRA15.csv")),
+    "utc_ucsd": dict(prefix="UTC_UCSD",
+                     zone_list=os.path.join(DATA_NEW, "UTC_UCSD", "UTC_UCSD_MGRA15.csv")),
 }
 
 

@@ -87,6 +87,11 @@ AREAS = {
                         area_shp=os.path.join(DATA_NEW, "Downtown_SD", "Downtown_SD_MGRA15.shp"),
                         exclude=[510119, 510219, 20114, 20214, 120112, 120212,
                                  110101, 110201, 280101, 280201, 290101, 290201]),
+    # UTC / UCSD (user, 2026-12-22): one variant per route and direction already; drops the peak-only 60 (express,
+    # AM one way, PM the other) and 985 (AM and PM only), as Downtown drops its peak-only routes.
+    "utc_ucsd": dict(prefix="UTC_UCSD",
+                     area_shp=os.path.join(DATA_NEW, "UTC_UCSD", "UTC_UCSD_MGRA15.shp"),
+                     exclude=[60108, 60208, 985102]),
 }
 
 OUT_FILES = ["frt_stops.csv", "frt_edges.csv", "frt_routes.csv", "frt_stops.shp", "frt_links.shp"]

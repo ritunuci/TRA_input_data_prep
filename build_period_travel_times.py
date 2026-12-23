@@ -105,6 +105,8 @@ AREAS = {
                         unmatched_rule="delay", class_stat="mean"),
     "downtown_sd": dict(prefix="Downtown_SD", mgra15_shp=os.path.join(DATA_NEW, "Downtown_SD", "Downtown_SD_MGRA15.shp"),
                         unmatched_rule="delay", class_stat="mean"),
+    "utc_ucsd": dict(prefix="UTC_UCSD", mgra15_shp=os.path.join(DATA_NEW, "UTC_UCSD", "UTC_UCSD_MGRA15.shp"),
+                     unmatched_rule="delay", class_stat="mean"),
 }
 UNMATCHED_SOURCE = {"ratio": "class_ratio", "delay": "class_delay"}
 

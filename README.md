@@ -1,7 +1,8 @@
 # TRA input data processing
 
 Builds the **road networks**, **period travel times** and **trip-request (demand) files** for microtransit
-studies in **Lemon Grove** and **Downtown San Diego**. The outputs feed:
+studies in **Lemon Grove**, **Downtown San Diego** and **UTC / UCSD** (University City and the UC San Diego
+campus, added 2026-12-22). The outputs feed:
 
 - [FleetPy](https://github.com/TUM-VT/FleetPy), the fleet simulation;
 - the Multimodal Transportation System Model
@@ -53,7 +54,7 @@ run the pipeline, put your own copies of the raw files in the folders listed bel
 Each step reads the outputs of the step before it, so run them in this order. Step 6 needs only steps 1–3; step 7
 needs steps 3, 4 and 6. Every script:
 
-- builds **both areas** by default (`--areas lemon_grove downtown_sd`);
+- builds **all three areas** by default (`--areas lemon_grove downtown_sd utc_ucsd`);
 - **refuses to overwrite** existing outputs unless you pass `--overwrite`;
 - stops with an `ERROR:` message when an input check fails.
 
@@ -174,6 +175,10 @@ transportation/warehousing. It enters through an MGRA13 zone that lies 99% insid
 
 Result: Lemon Grove 225 zones (the smallest share_in is 0.778), Downtown 387 zones.
 
+**UTC / UCSD does not use step 1.** It was picked from a county-wide screen of transit use in ABM3: the area with
+the most transit trips (`WALK_LOC` + `WALK_PRM`) that start and end inside it. Its 158 whole MGRA15 zones (5.10 sq mi)
+were written straight to `data_new/UTC_UCSD/UTC_UCSD_MGRA15.csv` and `.shp` with `share_in` = 1.0.
+
 ### Step 2: road networks (`build_bikenet_networks.py`)
 
 **Source:** `Bike_Net_2022_Build` for the streets. Bike_Net is built from SANDAG's Roads_All street centrelines,
@@ -188,7 +193,7 @@ below).
 | Extent | links that intersect the union of the area's MGRA15 polygons; then only the **largest connected component** is kept |
 | Kept | `Func_Class` 3–7 with `AB_Lanes + BA_Lanes > 0` (bike-only links have no lanes) |
 | Dropped | Func_Class 10 (TAZ/MGRA connectors), Func_Class 0/−1 (paths, walkways, ped bridges, platform links), `PERSHING BIKEWAY` |
-| Exceptions | FC 0/−1 links named `02ND AV`…`06TH AV`, `W GRAPE ST`, `W HAWTHORN ST` (`RESCUED_STREETS`; short miscoded pieces of real Downtown streets) are kept as normal streets. FC 0/−1 links named `ALLEY` are kept as alleys |
+| Exceptions | FC 0/−1 links named `02ND AV`…`06TH AV`, `W GRAPE ST`, `W HAWTHORN ST` (`RESCUED_STREETS`; short miscoded pieces of real Downtown streets) are kept as normal streets. An area can have its own list instead (`rescued_streets` in its `AREAS` entry): UTC / UCSD keeps 8 campus road pieces named `S SCHOLARS DR`, `N SCHOLARS DR`, `LYMAN LN`, `REVELLE COLLEGE DR`, `06TH LN`, `PRIVATE RD`. FC 0/−1 links named `ALLEY` are kept as alleys |
 | Pickup (demand) links | streets with Func_Class 4–7 (major arterials, collectors, locals), including `PRIVATE RD`. Func_Class 3 (prime arterial) is routing only |
 | Alleys / driveways | names containing `ALLEY` or ending in `DY`: **routing only**, never pickup links. A node where an alley meets a street is still a pickup node through the street |
 | One-way | **ignored for streets**: every street link is driven both ways, as in the earlier pipeline. Bike_Net's one-way coding is incomplete. Freeways and ramps are one-way (below) |
@@ -220,6 +225,11 @@ Streets, pickup nodes, the zone mapping and the demand files come out exactly as
   attaches to.
 - If that node is not in the final network, the nearest network node is used instead. In practice this moves it
   up to about 1,200 ft.
+- If the zone has no pickup node inside and its access node is not a pickup node either, the zone uses the pickup
+  node nearest **along the street links** instead (`ACCESS_DIST_FT` adds that path).
+  - This happens only in UTC / UCSD: 4 zones whose connector ends on a private driveway, and 1 on an FC 3
+    street. The nodes move 181–1,013 ft.
+  - A straight-line choice could land across a fence or a canyon, so the rule follows the streets.
 - The script stops if a zone has no MGRA Connector.
 
 **Outputs** (`outputs_MGRA15/<area>/network/`):
@@ -355,7 +365,7 @@ fleetpy_network/
   (`node_index,probability`; scenario parameter `op_init_veh_distribution,imbalanced.csv`). Five start nodes,
   probability 0.2 each, spread over the area (user, 2026-11-23): the pickup nodes inside the zones are grouped into
   5 clusters (k-means on their coordinates, seed 42), and each start node is the pickup node nearest a cluster
-  centre. Lemon Grove 694, 225, 863, 498, 189; Downtown 480, 206, 591, 292, 52. FleetPy puts each vehicle on one of
+  centre. Lemon Grove 694, 225, 863, 498, 189; Downtown 480, 206, 591, 292, 52; UTC / UCSD 350, 248, 483, 153, 71. FleetPy puts each vehicle on one of
   them at random. None is a freeway node (checked), so no vehicle starts where it cannot move.
 
 `edges_td_att.csv` has the columns `from_node, to_node, edge_tt` (s). `base/edges.csv` keeps free flow, because
@@ -366,7 +376,9 @@ MTSM reads it as the free-flow time.
 1. **Trips:** all ABM3 resident trips with both origin and destination in the area's `<prefix>_MGRA15.csv`. All
    purposes and modes are kept, including walk, bike and school bus.
 2. **Household join:**
-   - trips from households with **income 0** are dropped;
+   - trips from households with **income 0** are dropped. Exception: UTC / UCSD keeps those from **group quarters**
+     (`unittype` 1, mostly UCSD dorm students; `keep_gq_income0` in `AREAS`). Their `income` stays 0, and the cost
+     beta uses the $5,000 floor;
    - `income` = household income ÷ max(`num_workers`, 1);
    - `auto_available` = `auto_ownership ≥ 1`;
    - `num_autos` = `auto_ownership`.
@@ -399,7 +411,7 @@ MTSM reads it as the free-flow time.
       - `mean_income` = the mean per-worker income of the trips written.
       - The **$5,000 floor** (`INCOME_FLOOR`) applies only inside the cost-beta formula; the `income` column keeps
         the real value.
-   4. **Downtown only:** `parking_dur_min` = max(0, −23.6235 + lognormal(μ = ln 95.4435, σ = 0.53411)) minutes.
+   4. **Downtown and UTC / UCSD:** `parking_dur_min` = max(0, −23.6235 + lognormal(μ = ln 95.4435, σ = 0.53411)) minutes.
       This is the same distribution as `scipy.stats.lognorm(s=0.5341, loc=-23.62, scale=95.44)`.
    5. **Debug sample:** 1% of the rows, drawn without replacement.
 5. **Order and IDs:** rows are sorted by numeric `rq_time`, then `trip_id`, and `request_id` is set to 0..N−1.
@@ -408,7 +420,7 @@ MTSM reads it as the free-flow time.
 
 | File | Content |
 |---|---|
-| `<area>_trips_nodes_study_area_with_beta.csv` | 21 columns: `rq_time, start, end, request_id, bt_c_0, bt_c_ivt, bt_c_gas, bt_t_0, bt_t_wk, bt_m_wt, bt_f_wt, bt_m_ivt, bt_f_ivt, bt_f_trfer, bt_t_fr, income, transit_pass, auto_available, num_autos, purpose, trip_mode`. Downtown adds a 22nd, `parking_dur_min` |
+| `<area>_trips_nodes_study_area_with_beta.csv` | 21 columns: `rq_time, start, end, request_id, bt_c_0, bt_c_ivt, bt_c_gas, bt_t_0, bt_t_wk, bt_m_wt, bt_f_wt, bt_m_ivt, bt_f_ivt, bt_f_trfer, bt_t_fr, income, transit_pass, auto_available, num_autos, purpose, trip_mode`. Downtown and UTC / UCSD add a 22nd, `parking_dur_min` |
 | `<area>_debug_trips_nodes_study_area_with_beta.csv` | the 1% sample, keeping the full file's `request_id`s |
 | `<area>_trips_trace.csv` | `request_id → trip_id, household_id, person_id, origin, destination, depart, trip_mode, purpose` |
 | `<area>_dropped_trips.csv` | the dropped trips, with `reason` = `income_0` or `no_distinct_end_node` |
@@ -454,7 +466,8 @@ Writes the fixed-route transit (FRT) inputs of MTSM's `build_super_network.py` f
 
 1. **Route variants:** every variant in the gdb except the area's `exclude` list in `AREAS`, so that each route and
    direction has one variant. Downtown drops `510119/510219`, `20114/20214`, `120112/120212` (other configurations
-   of 510, 20, 120) and the peak-only 110, 280, 290. Lemon Grove drops none. The script stops if two variants of
+   of 510, 20, 120) and the peak-only 110, 280, 290. Lemon Grove drops none. UTC / UCSD drops the peak-only 60
+   (`60108/60208`) and 985 (`985102`). The script stops if two variants of
    a route and direction both get links.
 2. **Stops in the area:** a stop counts if its TNED node lies within **50 ft** of the area's MGRA15 union
    (`TOLERANCE_FT`), so stops on boundary streets count.
@@ -596,7 +609,7 @@ Bike_Net-style link files keep feet and mph.
 | `nodes.csv`, `pre_nodes.csv`, `<prefix>_raw_nodes.csv` | coordinates | feet (EPSG:2230) |
 | `<prefix>_mgra_access.csv` | `ACCESS_DIST_FT` | feet |
 | demand files | `rq_time` | seconds after midnight (3:00 = 10,800; trips after midnight run past 86,400) |
-| | `parking_dur_min` (Downtown) | minutes |
+| | `parking_dur_min` (Downtown, UTC / UCSD) | minutes |
 | | `income` | dollars per year, per worker |
 | `frt/frt_edges.csv` | `distance` / `travel_time` | meters / seconds |
 | | `from_milepost`, `to_milepost` | miles |
@@ -606,36 +619,36 @@ Bike_Net-style link files keep feet and mph.
 The ABM3 inputs use other units: `hwyload_*.csv` `AB_Time`/`BA_Time` are in minutes, TNED `LENGTH` is in miles
 and `SPD` in mph, and `final_trips.csv` `depart` is a half-hour period (1–48).
 
-### Reference numbers (build of 2026-11-19; period times and freeways 2026-11-20), to check a rebuild against
+### Reference numbers (build of 2026-11-19; period times and freeways 2026-11-20; UTC / UCSD 2026-12-22), to check a rebuild against
 
-| | Lemon Grove | Downtown SD |
-|---|---|---|
-| MGRA15 zones | 225 | 387 |
-| street links / nodes (`--no-freeways`: directed edges) | 1,285 / 1,045 (2,570) | 1,071 / 724 (2,142) |
-| freeway links kept (miles): freeway / connector / ramp | 27 (5.74): 11 / 1 / 15 | 100 (14.90): 31 / 8 / 61 |
-| ramp ends joined at a node / by a split / not joined | 5 / 2 / 1 (of 13; the rest lead to dropped freeway) | 24 / 6 / 1 (of 39) |
-| with freeways: links / nodes / directed edges | 1,314 / 1,067 / 2,601 | 1,177 / 800 / 2,255 |
-| pickup nodes | 1,032 | 709 |
-| zones with a pickup node inside / using the access node | 201 / 24 | 294 / 93 |
-| links matched to TNED (share of length) | 455 (34.7%) | 769 (73.2%) |
-| sum of edge times ÷ free flow, EA / AM / MD / PM / EV (streets only) | 1.26 / 1.36 / 1.27 / 1.35 / 1.26 | 1.94 / 2.15 / 2.02 / 2.16 / 1.95 |
-| the same with freeways | 1.26 / 1.37 / 1.28 / 1.37 / 1.26 | 1.90 / 2.13 / 1.98 / 2.14 / 1.91 |
-| freeway edges alone, AM | 2.46 | 1.62 |
-| ABM3 trips with both ends in the area | 43,737 | 208,327 |
-| dropped: income 0 / no distinct node | 512 / 527 | 6,911 / 16,665 |
-| **requests written** / debug | **42,698** / 427 | **184,751** / 1,848 |
-| 10% / 20% / 25% samples (nested) | 4,270 / 8,540 / 10,674 | 18,475 / 36,950 / 46,188 |
-| mean per-worker income | 64,785.7 | 81,410.0 |
-| FRT (2026-11-23): routes | 7: 4, 520, 851, 856, 916, 917, 936 | 21: 2, 3, 4, 5, 7, 11, 12, 20, 83, 120, 215, 225, 235, 510, 520, 530, 901, 923, 929, 992, 994 |
-| FRT variants / stop nodes / links | 12 / 122 / 110 | 41 / 354 / 326 |
-| FRT TNED stop nodes (on boundary, ≤ 50 ft out) / street nodes joined | 45 (7) / 45 | 112 (9) / 109 |
-| FRT link length (sum of directed links) | 28.46 mi | 58.07 mi |
-| FRT join distance median / p90 / max | 0 / 146 / 303 ft | 0 / 127 / 635 ft |
-| super-network: `num_walk_nodes` / `microtransit_node_offset` | 1,067 / 1,189 | 800 / 1,154 |
-| road edges: local (walk, microtransit) / car only | 2,574 / 27 | 2,154 / 101 |
-| virtual stops at 50 / 75 / 100 % (seed 42) | 507 / 781 / 1,047 | 362 / 548 / 730 |
-| request ends at a virtual stop, 50 / 75 / 100 % | 51.7 / 75.1 / 100 % | 46.2 / 71.5 / 100 % |
-| links per type, `micro_hw_10_virstop_75` (0 / 1 / 2 / 4 / 5) | 2,574 / 110 / 244 / 2,574 / 1,562 | 2,154 / 326 / 708 / 2,154 / 1,096 |
+| | Lemon Grove | Downtown SD | UTC / UCSD |
+|---|---|---|---|
+| MGRA15 zones | 225 | 387 | 158 |
+| street links / nodes (`--no-freeways`: directed edges) | 1,285 / 1,045 (2,570) | 1,071 / 724 (2,142) | 840 / 706 (1,680) |
+| freeway links kept (miles): freeway / connector / ramp | 27 (5.74): 11 / 1 / 15 | 100 (14.90): 31 / 8 / 61 | 19 (3.16): 5 / 0 / 14 |
+| ramp ends joined at a node / by a split / not joined | 5 / 2 / 1 (of 13; the rest lead to dropped freeway) | 24 / 6 / 1 (of 39) | 3 / 7 / 1 (of 17) |
+| with freeways: links / nodes / directed edges | 1,314 / 1,067 / 2,601 | 1,177 / 800 / 2,255 | 859 / 725 / 1,699 |
+| pickup nodes | 1,032 | 709 | 581 |
+| zones with a pickup node inside / using the access node | 201 / 24 | 294 / 93 | 123 / 35 (5 of them moved along the streets) |
+| links matched to TNED (share of length) | 455 (34.7%) | 769 (73.2%) | 264 (41.3%) |
+| sum of edge times ÷ free flow, EA / AM / MD / PM / EV (streets only) | 1.26 / 1.36 / 1.27 / 1.35 / 1.26 | 1.94 / 2.15 / 2.02 / 2.16 / 1.95 | 1.34 / 1.44 / 1.37 / 1.46 / 1.34 |
+| the same with freeways | 1.26 / 1.37 / 1.28 / 1.37 / 1.26 | 1.90 / 2.13 / 1.98 / 2.14 / 1.91 | 1.34 / 1.46 / 1.37 / 1.47 / 1.34 |
+| freeway edges alone, AM | 2.46 | 1.62 | 3.59 |
+| ABM3 trips with both ends in the area | 43,737 | 208,327 | 154,219 |
+| dropped: income 0 / no distinct node | 512 / 527 | 6,911 / 16,665 | 1,912 / 10,697 (13,785 group-quarters income-0 trips kept) |
+| **requests written** / debug | **42,698** / 427 | **184,751** / 1,848 | **141,610** / 1,416 |
+| 10% / 20% / 25% samples (nested) | 4,270 / 8,540 / 10,674 | 18,475 / 36,950 / 46,188 | 14,161 / 28,322 / 35,402 |
+| mean per-worker income | 64,785.7 | 81,410.0 | 70,053.5 (income-0 group quarters included) |
+| FRT (2026-11-23): routes | 7: 4, 520, 851, 856, 916, 917, 936 | 21: 2, 3, 4, 5, 7, 11, 12, 20, 83, 120, 215, 225, 235, 510, 520, 530, 901, 923, 929, 992, 994 | 13: 30, 31, 41, 101, 105, 201, 202, 204, 237, 478, 479, 510, 921 |
+| FRT variants / stop nodes / links | 12 / 122 / 110 | 41 / 354 / 326 | 21 / 192 / 177 |
+| FRT TNED stop nodes (on boundary, ≤ 50 ft out) / street nodes joined | 45 (7) / 45 | 112 (9) / 109 | 54 (7) / 53 |
+| FRT link length (sum of directed links) | 28.46 mi | 58.07 mi | 55.33 mi |
+| FRT join distance median / p90 / max | 0 / 146 / 303 ft | 0 / 127 / 635 ft | 18 / 261 / 544 ft |
+| super-network: `num_walk_nodes` / `microtransit_node_offset` | 1,067 / 1,189 | 800 / 1,154 | 725 / 917 |
+| road edges: local (walk, microtransit) / car only | 2,574 / 27 | 2,154 / 101 | 1,680 / 19 |
+| virtual stops at 50 / 75 / 100 % (seed 42) | 507 / 781 / 1,047 | 362 / 548 / 730 | 353 / 536 / 713 |
+| request ends at a virtual stop, 50 / 75 / 100 % | 51.7 / 75.1 / 100 % | 46.2 / 71.5 / 100 % | 50.9 / 77.0 / 100 % |
+| links per type, `micro_hw_10_virstop_75` (0 / 1 / 2 / 4 / 5) | 2,574 / 110 / 244 / 2,574 / 1,562 | 2,154 / 326 / 708 / 2,154 / 1,096 | 1,680 / 177 / 384 / 1,680 / 1,072 |
 
 With the same inputs and seed, a rebuild reproduces these numbers and files exactly.
 
@@ -700,7 +713,9 @@ With the same inputs and seed, a rebuild reproduces these numbers and files exac
 
 **Income and cost betas**
 
-- **Income 0 and tiny incomes.** 3.4% of ABM3 households have income 0; their trips are dropped. Some per-worker
+- **Income 0 and tiny incomes.** 3.4% of ABM3 households have income 0; their trips are dropped, except
+  group-quarters trips in UTC / UCSD. There, dropping them would remove 13,785 trips of UCSD dorm students, 37% of
+  the area's transit trips. Some per-worker
   incomes are a few dollars; without the $5,000 floor, `bt_c_gas` reaches the thousands.
 
 **Nodes and zones**
@@ -771,8 +786,11 @@ With the same inputs and seed, a rebuild reproduces these numbers and files exac
      - give step 1 the old MGRA13 polygons and list.
    - In step 6, set the area's `exclude` list so that each route and direction keeps one variant (the script
      stops and names the variants if not).
-   - Check `RESCUED_STREETS` and `DROP_NAMES` in step 2. They are specific to these two areas, so look at the
-     FC 0/−1 links of your area in QGIS before reusing them.
+   - Check `RESCUED_STREETS` and `DROP_NAMES` in step 2. They were written for Lemon Grove and Downtown, so look
+     at the FC 0/−1 links of your area in QGIS first; give the area its own `rescued_streets` if needed (as UTC /
+     UCSD does).
+   - Check the income-0 trips (step 5): many in group quarters means a campus or a base. Consider
+     `keep_gq_income0`.
 3. **Another zone system or network source:** steps 2–5 assume Bike_Net/TNED field names and EPSG:2230. Check the
    field names in section 3 against your data first.
 

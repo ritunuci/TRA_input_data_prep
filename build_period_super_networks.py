@@ -64,7 +64,8 @@ MICRO_TIME_FACTOR = 1.4
 MICRO_WAIT_S = 180
 LOCAL_KINDS = ("street", "alley", "driveway")  # link_kind values walkers and microtransit may use
 
-AREAS = {"lemon_grove": dict(prefix="Lemon_grove"), "downtown_sd": dict(prefix="Downtown_SD")}
+AREAS = {"lemon_grove": dict(prefix="Lemon_grove"), "downtown_sd": dict(prefix="Downtown_SD"),
+         "utc_ucsd": dict(prefix="UTC_UCSD")}
 
 
 def write_quiet(path, links):

@@ -12,7 +12,8 @@ Decisions (user, 2026-11-19; see CLAUDE.md "Road network redo for MGRA15"):
               minus "PERSHING BIKEWAY". Func_Class 10 (connectors) and 0/-1 (paths,
               walkways, ped bridges, platform links) are dropped, except
                 - FC 0/-1 links named like the streets in RESCUED_STREETS (short, miscoded
-                  pieces of real Downtown streets): kept as normal streets;
+                  pieces of real Downtown streets), or in the area's own "rescued_streets"
+                  (UTC/UCSD: campus roads): kept as normal streets;
                 - FC 0/-1 links named ALLEY: kept as alleys.
   alleys      links named "ALLEY" and private driveways ("... DY") are routing only
   pickups     IS_DEMAND = 1 for streets with Func_Class 4-7 (and the rescued streets);
@@ -46,6 +47,9 @@ Node -> zone (for the mapping step):
     "MGRA Connector" (FC 10) attaches to. If that node is not in the final network, the
     nearest network node is used instead (reported). The mapping step uses the access node
     for zones that contain no pickup node.
+  - a zone with no pickup node whose access node is not a pickup node either (UTC/UCSD only:
+    connectors on private-driveway ends and on an FC 3 street) uses the pickup node nearest
+    along the street network instead (user, 2026-12-22; reported).
 
 Outputs, in <out-root>/<area>/network/ (default out-root: outputs_MGRA15):
   <prefix>_raw_edges.csv   one row per link, in the layout that
@@ -63,7 +67,8 @@ Outputs, in <out-root>/<area>/network/ (default out-root: outputs_MGRA15):
       empty if outside the area's zones), ON_BOUNDARY (lies on more than one zone), and with freeways
       NODE_KIND (street / freeway / split)
   <prefix>_mgra_access.csv one row per area zone: MGRA, CONNECTOR_NODE (street end of the
-      zone's MGRA Connector), ACCESS_NODE (node used), ACCESS_DIST_FT (0 unless replaced),
+      zone's MGRA Connector), ACCESS_NODE (node used), ACCESS_DIST_FT (0 unless replaced:
+      straight line to the nearest network node, plus the street path to the nearest pickup node),
       N_PICKUP_NODES (pickup nodes inside the zone)
 
 Usage (from the repo folder; see CLAUDE.md "Running" for the env + PATH setup):
@@ -73,6 +78,7 @@ Usage (from the repo folder; see CLAUDE.md "Running" for the env + PATH setup):
 """
 
 import argparse
+import heapq
 import os
 import sys
 from collections import Counter, defaultdict
@@ -96,6 +102,12 @@ AREAS = {
                         prefix="Lemon_grove"),
     "downtown_sd": dict(mgra15_shp=os.path.join(DATA_NEW, "Downtown_SD", "Downtown_SD_MGRA15.shp"),
                         prefix="Downtown_SD"),
+    # UTC / UCSD (added 2026-12-22): its own rescued FC 0/-1 street names (campus roads); LG and DT use
+    # RESCUED_STREETS.
+    "utc_ucsd": dict(mgra15_shp=os.path.join(DATA_NEW, "UTC_UCSD", "UTC_UCSD_MGRA15.shp"),
+                     prefix="UTC_UCSD",
+                     rescued_streets={"S SCHOLARS DR", "N SCHOLARS DR", "LYMAN LN", "REVELLE COLLEGE DR",
+                                      "06TH LN", "PRIVATE RD"}),
 }
 
 # freeways, freeway-to-freeway connectors and ramps from TNED_HwyNet (user, 2026-11-20)
@@ -152,20 +164,36 @@ def largest_component(a_nodes, b_nodes):
     return {x for x in parent if find(x) == root}, sorted(sizes.values(), reverse=True)
 
 
-def select_links(links):
+def select_links(links, rescued_names=RESCUED_STREETS):
     """Apply the link rules; returns the kept links with LINK_KIND and IS_DEMAND."""
     links = links.copy()
     name = links["RD20FULL"].fillna("").str.strip().str.upper()
     links["LINK_KIND"] = name.map(link_kind)
     has_lanes = (links["AB_Lanes"] + links["BA_Lanes"]) > 0
     fc = links["Func_Class"]
-    rescued = fc.isin(ODD_FC) & name.isin(RESCUED_STREETS)
+    rescued = fc.isin(ODD_FC) & name.isin(rescued_names)
     odd_alley = fc.isin(ODD_FC) & (links["LINK_KIND"] == "alley")
     keep = has_lanes & (fc.isin(ROUTING_FC) | rescued | odd_alley) & ~name.isin(DROP_NAMES)
     out = links[keep].copy()
     out["IS_DEMAND"] = ((out["LINK_KIND"] == "street")
                         & (out["Func_Class"].isin(PICKUP_FC) | rescued[keep])).astype(int)
     return out, int(rescued[keep].sum()), int(odd_alley[keep].sum())
+
+
+def nearest_pickup(adj, start, pickup_nodes):
+    """Pickup node nearest to start along adj ({node: [(node, length ft)]}, undirected); returns (node, ft)."""
+    dist, heap = {start: 0.0}, [(0.0, start)]
+    while heap:
+        d, u = heapq.heappop(heap)
+        if d > dist[u]:
+            continue
+        if u in pickup_nodes:
+            return int(u), d
+        for v, w in adj[u]:
+            if d + w < dist.get(v, float("inf")):
+                dist[v] = d + w
+                heapq.heappush(heap, (d + w, v))
+    sys.exit(f"ERROR: no pickup node reachable from node {start}.")
 
 
 def scc_labels(nodes, edges):
@@ -435,7 +463,7 @@ def build_area(name, cfg, nodes_xy, nodes_mgra, out_root, overwrite, tned_nodes=
     if allb.crs != area.crs:
         sys.exit(f"ERROR: CRS differs: Bike_Net {allb.crs} vs area {area.crs}")
     touch = allb[allb.intersects(poly)]
-    links, n_rescued, n_odd_alley = select_links(touch)
+    links, n_rescued, n_odd_alley = select_links(touch, cfg.get("rescued_streets", RESCUED_STREETS))
     print(f"  links touching area: {len(touch)} -> kept by link rules: {len(links)} "
           f"(incl. {n_rescued} rescued FC 0/-1 street pieces, {n_odd_alley} FC 0/-1 alleys)")
     dropped = touch.loc[~touch.index.isin(links.index)]
@@ -551,6 +579,22 @@ def build_area(name, cfg, nodes_xy, nodes_mgra, out_root, overwrite, tned_nodes=
     npz = nodes_out[nodes_out.IS_DEMAND == 1].groupby("MGRA").size()
     acc["N_PICKUP_NODES"] = acc["MGRA"].map(npz).fillna(0).astype(int)
     replaced = acc[acc.ACCESS_DIST_FT > 0]
+    # zones without a pickup node whose access node is no pickup node either: the pickup node nearest along the
+    # street links (user, 2026-12-22; happens in UTC/UCSD only)
+    fix = acc[(acc.N_PICKUP_NODES == 0) & ~acc.ACCESS_NODE.isin(pickup_nodes)]
+    if len(fix):
+        adj = defaultdict(list)
+        for a, b, w in zip(out.FNODE, out.TNODE, out.LENGTH):
+            adj[a].append((b, w))
+            adj[b].append((a, w))
+        moved = []
+        for k, r in fix.iterrows():
+            node, d = nearest_pickup(adj, int(r.ACCESS_NODE), pickup_nodes)
+            moved.append((int(r.MGRA), int(r.ACCESS_NODE), node, round(d)))
+            acc.loc[k, "ACCESS_NODE"] = node
+            acc.loc[k, "ACCESS_DIST_FT"] = round(r.ACCESS_DIST_FT + d, 1)
+        print(f"  access node not a pickup node in a zone without one: {len(moved)} moved to the pickup node nearest "
+              f"along the streets (MGRA, from, to, ft): {moved}")
     print(f"  zones: {len(acc)}; with >= 1 pickup node inside: {int((acc.N_PICKUP_NODES > 0).sum())}; "
           f"using the access node instead: {int((acc.N_PICKUP_NODES == 0).sum())}")
     print(f"  access node not in the network (replaced by the nearest node): {len(replaced)}"

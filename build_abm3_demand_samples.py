@@ -42,7 +42,7 @@ DEFAULT_OUT_ROOT = os.path.join(HERE, "outputs_MGRA15")
 SEED = 42
 FRACTIONS = [0.10, 0.25]  # drawn in ascending order, each adding rows to the one before
 BETWEEN = [0.20]  # drawn afterwards, each from inside the next larger sample; FRACTIONS samples stay the same
-AREAS = ["lemon_grove", "downtown_sd"]
+AREAS = ["lemon_grove", "downtown_sd", "utc_ucsd"]
 STEM = "trips_nodes_study_area_with_beta"
 
 

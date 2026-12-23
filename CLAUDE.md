@@ -1,6 +1,6 @@
 # TRA input data processing
 
-This folder builds the FleetPy **demand (trip-request) files** for microtransit studies in **Lemon Grove** and **Downtown San Diego**. The scripts were copied out of `D:/Ritun/Siwei_Micro_Transit/FleetPy_SanDiego` on 2026-11-17. **Work only on the copies here.** Leave the originals in `Siwei_Micro_Transit` as they are.
+This folder builds the FleetPy **demand (trip-request) files** for microtransit studies in **Lemon Grove**, **Downtown San Diego** and (since 2026-12-22) **UTC / UCSD** (see "UTC / UCSD study area"). The scripts were copied out of `D:/Ritun/Siwei_Micro_Transit/FleetPy_SanDiego` on 2026-11-17. **Work only on the copies here.** Leave the originals in `Siwei_Micro_Transit` as they are.
 
 ## Layout
 
@@ -9,7 +9,7 @@ generate_demand_files.py               legacy demand script (copy; data paths us
 process_network.py                     network helpers imported as process_network (copy; one change: IS_DEMAND, see below)
 rebuild_mgra_road_overlays.py          geopandas rebuild of the QGIS MGRA/road overlay CSVs (written in this session)
 build_mgra15_study_areas.py            MGRA15 study-area lists + shapefiles for LG and DT by area overlay (default share_in >= 0.5)
-build_bikenet_networks.py              MGRA15-era LG/DT road networks from Bike_Net_2022_Build (raw edges, roads.shp, nodes, zone access)
+build_bikenet_networks.py              MGRA15-era LG/DT/UTC road networks from Bike_Net_2022_Build (raw edges, roads.shp, nodes, zone access)
 build_fleetpy_network_mapping.py       FleetPy nodes/edges + zone -> pickup node mapping from those networks
 build_period_travel_times.py           5-period link times from the ABM3 assignment (TNED hwyload) + FleetPy network folder
 build_abm3_demand_files.py             ABM3 demand files (trip requests with betas) on the MGRA15 networks
@@ -605,6 +605,83 @@ Three layers on one numbering: walk nodes 0..N−1 (= road nodes, FleetPy IDs); 
 
 - `super_network_info.csv` holds `num_walk_nodes`, `microtransit_node_offset`, `last_walk_node`, `first/last_frt_stop`, `last_microtransit_node` and the settings, for MTSM's constant configuration.
 - Not tested in MTSM (waits for the user and the MTSM period/area changes).
+
+## UTC / UCSD study area (decisions and build 2026-12-22)
+
+Third area, picked for high fixed-route transit use. The full screening (method, top-12 tables, caveats) is in the
+local, gitignored `findings.md`; its scripts and results are in `outputs_MGRA15/transit_scan/` (gitignored).
+
+- **Screening (2026-12-19):**
+  - Transit = `WALK_LOC` + `WALK_PRM` (user's definition). County-wide it is 0.85% of resident trips.
+  - Circles of radius 1.25 mi on a 0.5 mi grid were scored on trips with both ends inside.
+  - UTC / UCSD was best: 3,557 transit trips inside (2.68%), against LG 146 (0.33%) and DT 1,130 (0.54%).
+- **Boundary (user: option (d), Claude proposes, user checks in QGIS; accepted as is):**
+  - Grown from MGRA 7883 (UCSD campus housing, 6,412 households) by adding the neighbouring zone that brings the
+    most transit trips inside per sq mi, within 1.5 mi of the circle centre.
+  - Then edges smoothed and trimmed to about 5.2 sq mi.
+  - Result: 158 whole zones, 5.10 sq mi, all City 14 (CPA 1441: 154, CPA 1410: 4), 37,287 households.
+  - 154,219 trips inside, of which 4,134 transit (2.68%). All six Blue Line stations are inside.
+  - Edges: I-805 (east), the I-5 / Rose Canyon corridor (south), campus edge and La Jolla Shores lobe (west).
+  - Zone list `data_new/UTC_UCSD/UTC_UCSD_MGRA15.csv` + `.shp` (`share_in` = 1.0). Step 1
+    (`build_mgra15_study_areas.py`) is not used for this area.
+- **Area key `utc_ucsd`, prefix `UTC_UCSD`** in every script's `AREAS`.
+- **Area choices (user):**
+  - **Campus roads:** 8 FC 0/−1 links kept as streets (routing and pickups): `S SCHOLARS DR`, `N SCHOLARS DR`,
+    `LYMAN LN`, `REVELLE COLLEGE DR`, `06TH LN`, `PRIVATE RD`. They are in the area's own `rescued_streets`;
+    LG/DT keep using the global `RESCUED_STREETS`.
+    - Other FC 0/−1 links stay out: UCSD walkpaths and bike paths, UTC walkway, the ped bridge, 3 FC 0 PRIVATE DY.
+    - Effect: +8 links, +1 pickup node.
+  - **Access node not a pickup node:** 5 zones without a pickup node have a connector node that is not a pickup
+    node either.
+    - MGRA 4257, 13998, 14341 and 14342 sit at private-driveway ends; MGRA 12709 is on La Jolla Village Dr (FC 3).
+    - The first run stopped at step 3's check. LG/DT never had this case.
+    - User's choice: use the pickup node nearest along the street links (`nearest_pickup()` in step 2):
+      181 / 778 / 466 / 1,013 / 480 ft.
+    - Rejected: straight-line nearest (across fences or canyons), and a pickup at the driveway end (breaks the
+      driveway rule).
+  - **FRT:** drop the peak-only 60 (60108/60208) and 985 (985102), as DT drops its peak-only routes. Every route
+    already had one variant per direction. 13 routes stay: 30, 31, 41, 101, 105, 201, 202, 204, 237, 478, 479,
+    510, 921.
+  - **Demand:** `parking_dur_min` as in DT (22 columns).
+  - **Income 0:** the LG/DT rule dropped 15,697 trips (10.2%), 1,514 of them transit (37% of the area's transit
+    inside). 4,575 of the 5,118 households were group quarters (`unittype` 1, `HHT` 0), 4,409 of them on campus
+    (ZIP 92093): UCSD dorm students.
+    - User's choice: keep income-0 trips from group quarters (`keep_gq_income0=True` in step 5's `AREAS`; reads
+      `unittype` from `final_households.csv`). Still drop the other income-0 trips (1,912).
+    - The `income` column stays 0; the cost beta uses the $5,000 floor (25,463 floored rows).
+    - mean_income (over trips written, zeros included) is 70,053.5. It was 77,398.8 with the LG/DT rule.
+- **Checks:**
+  - LG/DT unchanged by all code changes: step 2 for LG+DT into the scratchpad (raw edges, raw nodes, access),
+    byte-identical; step 5 for all three areas into the scratchpad, every LG/DT demand file byte-identical.
+  - The UTC demand files are copies of that scratch run (own `default_rng(42)` per area, so the same as a real
+    run); samples were redrawn with `--overwrite`.
+  - Independent checks passed:
+    - start ≠ end; nodes in their zones; no NaN; `rq_time` sorted; `request_id` 0..N−1;
+    - `fleetpy_network/` has no freeway edge;
+    - the AM `micro_hw_10_virstop_75` file has no walk/microtransit link at a freeway node.
+- **Build** (`outputs_MGRA15/utc_ucsd/`; logs `outputs_MGRA15/utc_ucsd_pipeline_log.txt` and
+  `utc_ucsd_demand_log.txt`):
+
+  | | UTC / UCSD |
+  |---|---|
+  | links touching the area → kept by link rules | 1,118 → 848 (8 rescued); 2 self-loops, 10 parallel dropped; largest component 833 of 836 |
+  | street links / nodes; pickup nodes | 840 / 706; 581 (Func_Class 3/4/5/6/7: 30/45/68/20/662; 128 driveway, 18 alley links) |
+  | freeways (TNED) | 19 links, 3.16 mi (5 freeway, 14 ramp; I-5 only); ramp ends 17: 3 at a node, 7 by a split, 1 not joined (Gilman) |
+  | with freeways: links / nodes / edges | 859 / 725 (12 freeway, 7 split) / 1,699 |
+  | zones with a pickup node inside / access node | 123 / 35 (8 access nodes off-network, up to 691 ft) |
+  | mapping | 569 rows, 66 zones with a single node |
+  | TNED match | 264 of 833 links (41.3% of length); class delay AM s/100 ft FC 3 2.35, 4 1.21, 5 2.03, 6 0.93, 7 2.46 |
+  | sum of edge times ÷ free flow EA/AM/MD/PM/EV | 1.34 / 1.46 / 1.37 / 1.47 / 1.34 (streets only 1.34 / 1.44 / 1.37 / 1.46 / 1.34); freeway edges AM 3.59 (ramps 4.73) |
+  | initial vehicles (`imbalanced.csv`) | 350, 248, 483, 153, 71 |
+  | demand: inside / dropped income 0 / no distinct node / written / debug | 154,219 / 1,912 / 10,697 / **141,610** / 1,416 |
+  | demand by period EA/AM/MD/PM/EV | 1,339 / 23,670 / 67,355 / 32,959 / 16,287 |
+  | demand transit (`WALK_LOC` + `WALK_PRM`) | 4,019 (2.84%); WALK 61,822, DRIVEALONE 50,887 |
+  | no-distinct-node drops | 8,584 same-zone in 55 zones, 5,656 of them in MGRA 5343 (no households, 35,629 trips from it; 1 pickup node) |
+  | samples 10 / 20 / 25 % | 14,161 / 28,322 / 35,402 |
+  | FRT | 13 routes, 21 variants, 192 stop nodes (54 TNED nodes, 7 ≤ 50 ft outside; 53 street nodes), 177 links, 55.33 mi; join ft median / p90 / max 18 / 261 / 544 (VA Hospital 501, UTC Transit Ctr 372) |
+  | super-network | num_walk_nodes 725, offset 917, FRT stops 192; local / car-only edges 1,680 / 19; virtual stops 353 / 536 / 713; request ends at a virtual stop 50.9 / 77.0 / 100 % |
+
+- Not tested in FleetPy or MTSM (as for LG/DT).
 
 ## Working with this user
 

@@ -13,7 +13,8 @@ Inputs
 
 Steps per area (one pass over final_trips.csv serves both areas)
   1. trips with origin and destination in the area's MGRA15 list (all purposes and modes)
-  2. household join: trips from income-0 households are dropped; income = household income / max(num_workers, 1);
+  2. household join: trips from income-0 households are dropped (UTC/UCSD keeps those from group quarters,
+     unittype 1: campus dorm students; AREAS[...]["keep_gq_income0"]); income = household income / max(num_workers, 1);
      auto_available = auto_ownership >= 1; num_autos = auto_ownership
   3. person join: transit_pass = transit_pass_ownership (must be 0/1)
   4. trips sorted by trip_id; np.random.default_rng(42) per area; draws in this order:
@@ -23,7 +24,7 @@ Steps per area (one pass over final_trips.csv serves both areas)
        only when both zones have just that one node is the trip dropped (reason no_distinct_end_node)
        betas (TRPartA means/SDs/floors), cost-beta mean = 0.5 * mean_income / max(income, 5000),
        mean_income = mean (unfloored) income of the trips written; bt_t_fr = bt_c_gas
-       Downtown only: parking_dur_min = max(0, lognorm(s, loc, scale)) in minutes
+       Downtown and UTC/UCSD: parking_dur_min = max(0, lognorm(s, loc, scale)) in minutes
        debug sample: 1% of the rows, without replacement
   5. rows sorted by rq_time (numeric), then trip_id; request_id = 0..N-1
 
@@ -64,6 +65,10 @@ AREAS = {
                         zone_list=os.path.join(DATA_NEW, "lemon_grove", "Lemon_grove_MGRA15.csv")),
     "downtown_sd": dict(prefix="Downtown_SD", parking=True,
                         zone_list=os.path.join(DATA_NEW, "Downtown_SD", "Downtown_SD_MGRA15.csv")),
+    # UTC / UCSD (user, 2026-12-22): parking_dur_min as in Downtown; income-0 trips from group quarters (unittype 1,
+    # mostly UCSD dorm students) are kept (their income column stays 0; the cost beta uses INCOME_FLOOR)
+    "utc_ucsd": dict(prefix="UTC_UCSD", parking=True, keep_gq_income0=True,
+                     zone_list=os.path.join(DATA_NEW, "UTC_UCSD", "UTC_UCSD_MGRA15.csv")),
 }
 
 TRIP_COLS = ["trip_id", "person_id", "household_id", "origin", "destination", "depart", "trip_period",
@@ -154,8 +159,14 @@ def build_area(name, cfg, tr_all, hh, per, zones, zn, files, out_dir):
     t = t.merge(per, on="person_id", how="left", validate="many_to_one")
     if t.transit_pass.isna().any():
         sys.exit("ERROR: trips whose person is not in final_persons.csv.")
-    dropped = [t[t.hh_income == 0].assign(reason="income_0")]
-    t = t[t.hh_income > 0].copy()
+    drop0 = t.hh_income == 0
+    if cfg.get("keep_gq_income0"):
+        gq0 = drop0 & (t.unittype == 1)
+        print(f"  kept, household income 0 in group quarters (unittype 1): {int(gq0.sum()):,} trips "
+              f"({t[gq0].household_id.nunique()} households)")
+        drop0 &= ~gq0
+    dropped = [t[drop0].assign(reason="income_0")]
+    t = t[~drop0].copy()
     print(f"  removed, household income 0: {len(dropped[0]):,} trips "
           f"({dropped[0].household_id.nunique()} households); kept {len(t):,}")
     t["income"] = t.hh_income / t.num_workers.clip(lower=1)
@@ -285,7 +296,7 @@ def main():
 
     t0 = time.time()
     hh = pd.read_csv(os.path.join(DEMAND_DIR, "final_households.csv"),
-                     usecols=["household_id", "income", "num_workers", "auto_ownership"])
+                     usecols=["household_id", "income", "num_workers", "auto_ownership", "unittype"])
     hh = hh.rename(columns={"income": "hh_income"})
     if (hh.hh_income < 0).any():
         sys.exit("ERROR: negative household income.")
